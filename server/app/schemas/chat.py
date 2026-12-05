@@ -83,6 +83,7 @@ class CommunityConversationResponse(BaseModel):
     other_user_role: Optional[UserRole] = None
     last_message: Optional[str] = None
     last_message_at: Optional[datetime] = None
+    last_message_is_mine: bool = False
     expires_at: datetime
     is_shared_room: bool = False
 

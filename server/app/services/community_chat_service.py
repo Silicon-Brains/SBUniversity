@@ -493,6 +493,9 @@ class CommunityChatService:
             other_user_role=other_user_role,
             last_message=last_message.content if last_message else None,
             last_message_at=last_message.created_at if last_message else None,
+            last_message_is_mine=(
+                last_message.sender_id == current_user.id if last_message else False
+            ),
             expires_at=conversation.expires_at,
             is_shared_room=conversation.kind == CommunityConversationKind.STUDENT_ROOM,
         )
