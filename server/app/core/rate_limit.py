@@ -21,6 +21,8 @@ class RateLimiter:
         if not settings.RATE_LIMIT_ENABLED:
             return True
 
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", request.url.path)
         try:
             redis = await get_redis_client()
             current_counts = []
@@ -31,7 +33,7 @@ class RateLimiter:
                 if request.client:
                     identifiers.append(f"ip:{request.client.host}")
                 for identifier in set(identifiers):
-                    key = f"{self.key_prefix}:{request.url.path}:{identifier}"
+                    key = f"{self.key_prefix}:{route_path}:{identifier}"
                     current_counts.append(await redis.hit_rate_limit(key, self.window))
             else:
                 script = """
@@ -43,7 +45,7 @@ class RateLimiter:
                 if request.client:
                     identifiers.append(f"ip:{request.client.host}")
                 for identifier in set(identifiers):
-                    key = f"{self.key_prefix}:{request.url.path}:{identifier}"
+                    key = f"{self.key_prefix}:{route_path}:{identifier}"
                     current_counts.append(await redis.eval(script, 1, key, self.window))
 
             if any(count > self.limit for count in current_counts):

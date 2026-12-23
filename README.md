@@ -23,7 +23,7 @@ SiliconBrains University is a role-based learning platform with student, teacher
 
 1. Configure `web/.env.local` from [`web/.env.example`](./web/.env.example) and `server/.env` from [`server/.env.example`](./server/.env.example). Keep all secrets out of source control.
    Set `NEXT_PUBLIC_SITE_URL` to the production website origin so canonical URLs and `sitemap.xml` use the correct domain.
-2. Apply database migrations from `server/` with `alembic upgrade head` (current repository head: `021_community_chat_48_hour_retention`). Prefer Alembic for new and tracked databases; [`server/supabase_migration.sql`](./server/supabase_migration.sql) is a legacy manual bootstrap that does not include every current revision.
+2. Apply database migrations from `server/` with `alembic upgrade head` (current repository head: `022_youtube_playlist_tasks`). Prefer Alembic for new and tracked databases; [`server/supabase_migration.sql`](./server/supabase_migration.sql) is a legacy manual bootstrap that does not include every current revision.
 3. Start the API from the repository root with `./scripts/run-local-backend.sh`.
 4. Start the frontend from `web/` with `npm install` then `npm run dev`.
 

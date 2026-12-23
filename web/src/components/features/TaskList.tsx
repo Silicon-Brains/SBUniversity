@@ -21,7 +21,10 @@ import {
   ChevronDown,
   ChevronUp,
 } from "lucide-react";
-import { YoutubeVideoTracker } from "@/components/features/YoutubeVideoTracker";
+import {
+  YoutubePlaylistTracker,
+  YoutubeVideoTracker,
+} from "@/components/features/YoutubeVideoTracker";
 
 export interface TaskItem {
   id: string;
@@ -29,7 +32,7 @@ export interface TaskItem {
   course_title?: string;
   title: string;
   description?: string | null;
-  resource_type?: "video" | "learning_source" | null;
+  resource_type?: "video" | "playlist" | "learning_source" | null;
   resource_url?: string | null;
   type: "exam" | "assignment";
   verification: "auto" | "teacher_approval";
@@ -38,6 +41,14 @@ export interface TaskItem {
   my_status?: "pending_review" | "completed" | "rejected" | "revoked" | null;
   points_earned?: number;
   my_video_progress?: number | null;
+  my_playlist_progress?: {
+    video_id: string;
+    progress_percent: number;
+    completion_id?: string | null;
+    status?: "pending_review" | "completed" | "rejected" | "revoked" | null;
+    points_earned: number;
+  }[];
+  my_playlist_video_ids?: string[];
 }
 
 const filters = ["all", "open", "pending", "done"] as const;
@@ -66,6 +77,7 @@ export function TaskList({ initial }: { initial?: TaskItem[] }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [activeVideoTaskId, setActiveVideoTaskId] = useState<string | null>(null);
   const [videoProgressError, setVideoProgressError] = useState<string | null>(null);
+  const [submittingPlaylistVideo, setSubmittingPlaylistVideo] = useState<string | null>(null);
 
   const resolveToken = useCallback(async () => {
     let token = await getToken();
@@ -82,7 +94,18 @@ export function TaskList({ initial }: { initial?: TaskItem[] }) {
       const token = await resolveToken();
       const query = courseId ? `?course_id=${encodeURIComponent(courseId)}` : "";
       const data = await api<TaskItem[]>(`/tasks${query}`, token ?? undefined);
-      setItems(data);
+      setItems((current) => {
+        const previousById = new Map<string, TaskItem>();
+        for (const task of current) previousById.set(task.id, task);
+        return data.map((task) => {
+          const previous = previousById.get(task.id);
+          return task.resource_type === "playlist" &&
+            previous?.resource_url === task.resource_url &&
+            previous.my_playlist_video_ids
+            ? { ...task, my_playlist_video_ids: previous.my_playlist_video_ids }
+            : task;
+        });
+      });
     } catch (err) {
       console.error("Failed to fetch tasks:", err);
       setLoadError(err instanceof Error ? err.message : "Failed to load tasks.");
@@ -92,7 +115,12 @@ export function TaskList({ initial }: { initial?: TaskItem[] }) {
   }, [courseId, resolveToken]);
 
   const reportVideoProgress = useCallback(
-    (taskId: string, progressPercent: number, videoDurationSeconds: number) => {
+    (
+      taskId: string,
+      progressPercent: number,
+      videoDurationSeconds: number,
+      videoId?: string,
+    ) => {
       void (async () => {
         try {
           const token = await resolveToken();
@@ -104,6 +132,7 @@ export function TaskList({ initial }: { initial?: TaskItem[] }) {
               body: JSON.stringify({
                 progress_percent: progressPercent,
                 video_duration_seconds: videoDurationSeconds,
+                ...(videoId ? { video_id: videoId } : {}),
               }),
             },
           );
@@ -113,10 +142,26 @@ export function TaskList({ initial }: { initial?: TaskItem[] }) {
               task.id === taskId
                 ? {
                     ...task,
-                    my_video_progress: Math.max(
-                      task.my_video_progress ?? 0,
-                      result.progress_percent,
-                    ),
+                    ...(videoId
+                      ? {
+                          my_playlist_progress: (task.my_playlist_progress ?? [])
+                            .filter((state) => state.video_id !== videoId)
+                            .concat({
+                              video_id: videoId,
+                              progress_percent: Math.max(
+                                task.my_playlist_progress?.find((state) => state.video_id === videoId)?.progress_percent ?? 0,
+                                result.progress_percent,
+                              ),
+                              points_earned: task.my_playlist_progress?.find((state) => state.video_id === videoId)?.points_earned ?? 0,
+                              status: task.my_playlist_progress?.find((state) => state.video_id === videoId)?.status ?? null,
+                            }),
+                        }
+                      : {
+                          my_video_progress: Math.max(
+                            task.my_video_progress ?? 0,
+                            result.progress_percent,
+                          ),
+                        }),
                   }
                 : task,
             ),
@@ -132,6 +177,30 @@ export function TaskList({ initial }: { initial?: TaskItem[] }) {
     [resolveToken],
   );
 
+  const handlePlaylistVideoSubmit = useCallback(
+    async (task: TaskItem, videoId: string, videoTitle: string) => {
+      const requestKey = `${task.id}:${videoId}`;
+      setSubmittingPlaylistVideo(requestKey);
+      try {
+        const token = await resolveToken();
+        await api(`/tasks/${task.id}/complete`, token ?? undefined, {
+          method: "POST",
+          body: JSON.stringify({
+            video_id: videoId,
+            note: `Completed playlist video: ${videoTitle}`,
+          }),
+        });
+        await loadTasks();
+        toast(`Submitted "${videoTitle}" for faculty review.`);
+      } catch (error) {
+        toast(error instanceof Error ? error.message : "Failed to submit this playlist video.");
+      } finally {
+        setSubmittingPlaylistVideo(null);
+      }
+    },
+    [loadTasks, resolveToken, toast],
+  );
+
   useEffect(() => {
     const requestedCourseId = new URLSearchParams(window.location.search).get("course_id");
     setCourseId(requestedCourseId);
@@ -143,6 +212,20 @@ export function TaskList({ initial }: { initial?: TaskItem[] }) {
   }, [loadTasks, routeReady]);
 
   function getComputedStatus(t: TaskItem): "open" | "pending" | "done" {
+    if (t.resource_type === "playlist") {
+      const videoIds = t.my_playlist_video_ids ?? [];
+      if (videoIds.length > 0) {
+        const videoStates = t.my_playlist_progress ?? [];
+        const statusByVideo = new Map(videoStates.map((state) => [state.video_id, state.status]));
+        if (videoIds.every((videoId) => statusByVideo.get(videoId) === "completed")) {
+          return "done";
+        }
+        if (videoIds.every((videoId) => ["pending_review", "completed"].includes(statusByVideo.get(videoId) ?? ""))) {
+          return "pending";
+        }
+      }
+      return "open";
+    }
     if (t.my_status === "completed") return "done";
     if (t.my_status === "pending_review") return "pending";
     return "open";
@@ -316,24 +399,27 @@ export function TaskList({ initial }: { initial?: TaskItem[] }) {
                     <p className="text-xs text-ink line-clamp-2 mt-1">{t.description}</p>
                   )}
                   {t.resource_url && t.resource_type === "learning_source" && (
-                    <a
+                    <Button
                       href={t.resource_url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="mt-2 inline-flex min-h-11 items-center gap-1.5 text-xs font-semibold text-green-700 hover:underline"
+                      variant="secondary"
+                      size="sm"
+                      className="mt-2"
                     >
                       <LinkIcon size={13} />
                       Open learning resource
-                    </a>
+                    </Button>
                   )}
                   {t.resource_url && t.resource_type === "video" && (
                     <div className="mt-2">
-                      <button
+                      <Button
                         type="button"
+                        variant="secondary"
+                        size="sm"
                         onClick={() =>
                           setActiveVideoTaskId((activeId) => activeId === t.id ? null : t.id)
                         }
-                        className="inline-flex min-h-11 items-center gap-1.5 text-xs font-semibold text-green-700 hover:underline"
                       >
                         <Play size={13} />
                         {activeVideoTaskId === t.id
@@ -341,7 +427,7 @@ export function TaskList({ initial }: { initial?: TaskItem[] }) {
                           : status === "done"
                             ? "Watch again"
                             : "Watch video"}
-                      </button>
+                      </Button>
                       {activeVideoTaskId === t.id && (
                         <YoutubeVideoTracker
                           videoUrl={t.resource_url}
@@ -359,11 +445,54 @@ export function TaskList({ initial }: { initial?: TaskItem[] }) {
                       )}
                     </div>
                   )}
+                  {t.resource_url && t.resource_type === "playlist" && (
+                    <div className="mt-2">
+                      <YoutubePlaylistTracker
+                        playlistUrl={t.resource_url}
+                        videoStates={Object.fromEntries(
+                          (t.my_playlist_progress ?? []).map((state) => [
+                            state.video_id,
+                            {
+                              progress_percent: state.progress_percent,
+                              status: state.status,
+                            },
+                          ]),
+                        )}
+                        onProgress={(videoId, progress, duration) =>
+                          reportVideoProgress(t.id, progress, duration, videoId)
+                        }
+                        onSubmit={(videoId, title) =>
+                          void handlePlaylistVideoSubmit(t, videoId, title)
+                        }
+                        submittingVideoId={
+                          submittingPlaylistVideo?.startsWith(`${t.id}:`)
+                            ? submittingPlaylistVideo.slice(t.id.length + 1)
+                            : null
+                        }
+                        onVideoIds={(videoIds) =>
+                          setItems((current) =>
+                            current.map((task) =>
+                              task.id === t.id &&
+                              (task.my_playlist_video_ids?.length !== videoIds.length ||
+                                task.my_playlist_video_ids?.some((id, index) => id !== videoIds[index]))
+                                ? { ...task, my_playlist_video_ids: videoIds }
+                                : task,
+                            ),
+                          )
+                        }
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-auto flex flex-col items-stretch gap-3 border-t border-cream-200 pt-3 sm:flex-row sm:items-center sm:justify-between">
-                  <PointsChip points={t.points} earned={status === "done"} />
-                  {status === "open" &&
+                  <div className="flex items-center gap-2">
+                    <PointsChip points={t.points} earned={status === "done"} />
+                    {t.resource_type === "playlist" && (
+                      <span className="text-xs text-ink-muted">per video</span>
+                    )}
+                  </div>
+                  {status === "open" && t.resource_type !== "playlist" &&
                     (t.type === "exam" ? (
                       <Button href="/student/exams" size="sm" variant="secondary" className="w-full justify-center sm:w-auto">
                         Go to Exam
@@ -385,7 +514,7 @@ export function TaskList({ initial }: { initial?: TaskItem[] }) {
                     ))}
                   {status === "pending" && (
                     <span className="text-xs font-medium text-warning flex items-center gap-1">
-                      <Clock size={13} /> Awaiting Faculty
+                      <Clock size={13} /> {t.resource_type === "playlist" ? "All videos submitted · Awaiting Faculty" : "Awaiting Faculty"}
                     </span>
                   )}
                   {status === "done" && (

@@ -201,6 +201,45 @@ async def test_rate_limiter_counts_user_and_client_ip(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_rate_limiter_uses_route_template_for_parameterized_paths(monkeypatch):
+    fallback = InMemoryRedisFallback()
+
+    async def get_test_redis():
+        return fallback
+
+    monkeypatch.setattr("app.core.rate_limit.get_redis_client", get_test_redis)
+    monkeypatch.setattr(settings, "APP_ENV", "development")
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
+
+    def make_request(path: str) -> Request:
+        request = Request(
+            {
+                "type": "http",
+                "http_version": "1.1",
+                "method": "POST",
+                "scheme": "http",
+                "path": path,
+                "raw_path": path.encode(),
+                "query_string": b"",
+                "headers": [],
+                "client": ("192.0.2.1", 1234),
+                "server": ("test", 80),
+            }
+        )
+        request.scope["route"] = type(
+            "Route", (), {"path": "/api/v1/items/{item_id}"}
+        )()
+        return request
+
+    user = type("TestUser", (), {"clerk_user_id": "user-1", "id": "user-1"})()
+    limiter = RateLimiter(requests_limit=1, window_seconds=60)
+    await limiter(make_request("/api/v1/items/first"), Response(), user)
+    with pytest.raises(HTTPException) as error:
+        await limiter(make_request("/api/v1/items/second"), Response(), user)
+    assert error.value.status_code == 429
+
+
+@pytest.mark.asyncio
 async def test_rate_limiter_fails_closed_in_production(monkeypatch):
     async def unavailable_redis():
         return InMemoryRedisFallback()

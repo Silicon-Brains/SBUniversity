@@ -123,6 +123,7 @@ class StudentCourseKeyRequestResponse(BaseModel):
     course_id: uuid.UUID
     course_title: str
     status: str
+    access_key: Optional[str] = None
     requested_at: datetime
     reviewed_at: Optional[datetime] = None
     activated_at: Optional[datetime] = None

@@ -9,6 +9,8 @@ from app.core.deps import get_current_user, require_role
 from app.db.models.course import Course, CourseTeacher, EnrollmentStatus
 from app.db.models.task import (
     CompletionStatus,
+    TaskCompletion,
+    TaskResourceType,
     TaskRecipient,
 )
 from app.db.models.user import User, UserRole
@@ -24,6 +26,7 @@ from app.schemas.task import (
     TaskUpdate,
     TaskVideoProgressRequest,
     TaskVideoProgressResponse,
+    TaskPlaylistVideoState,
 )
 from app.services.course_access_service import is_course_unlocked, unlocked_course_ids
 from app.services.task_service import TaskService
@@ -70,11 +73,40 @@ async def list_tasks(
 
         # Attach student's completion status
         completions = await repo.list_student_completions(current_user.id)
-        comp_map = {c.task_id: c for c in completions}
+        comp_map = {
+            c.task_id: c for c in completions if c.submission_video_id is None
+        }
         progress_rows = await repo.list_student_video_progress(
             current_user.id, [task.id for task in filtered_tasks]
         )
         progress_map = {progress.task_id: progress.progress_percent for progress in progress_rows}
+        playlist_task_ids = [
+            task.id
+            for task in filtered_tasks
+            if task.resource_type == TaskResourceType.PLAYLIST
+        ]
+        playlist_progress_rows = await repo.list_student_playlist_video_progress(
+            current_user.id, playlist_task_ids
+        )
+        playlist_progress_map: dict[uuid.UUID, dict[str, TaskPlaylistVideoState]] = {}
+        for progress in playlist_progress_rows:
+            playlist_progress_map.setdefault(progress.task_id, {})[progress.video_id] = (
+                TaskPlaylistVideoState(
+                    video_id=progress.video_id,
+                    progress_percent=progress.progress_percent,
+                )
+            )
+        playlist_completion_map: dict[
+            uuid.UUID, dict[str, TaskCompletion]
+        ] = {}
+        for completion in completions:
+            if (
+                completion.submission_video_id
+                and completion.task_id in playlist_task_ids
+            ):
+                playlist_completion_map.setdefault(completion.task_id, {})[
+                    completion.submission_video_id
+                ] = completion
 
         result = []
         for t in filtered_tasks:
@@ -82,14 +114,34 @@ async def list_tasks(
             t_resp.course_title = t.course.title if t.course else "Course"
             if t.id in progress_map:
                 t_resp.my_video_progress = progress_map[t.id]
-            comp = comp_map.get(t.id)
-            if comp:
-                t_resp.my_completion_id = comp.id
-                t_resp.my_status = comp.status
-                t_resp.points_earned = comp.points_awarded if comp.status == CompletionStatus.COMPLETED else 0
+            if t.resource_type == TaskResourceType.PLAYLIST:
+                video_states = playlist_progress_map.setdefault(t.id, {})
+                for video_id, completion in playlist_completion_map.get(t.id, {}).items():
+                    state = video_states.setdefault(
+                        video_id, TaskPlaylistVideoState(video_id=video_id)
+                    )
+                    state.completion_id = completion.id
+                    state.status = completion.status
+                    state.points_earned = (
+                        completion.points_awarded
+                        if completion.status == CompletionStatus.COMPLETED
+                        else 0
+                    )
+                t_resp.my_playlist_progress = sorted(
+                    video_states.values(), key=lambda state: state.video_id
+                )
+                t_resp.points_earned = sum(
+                    state.points_earned for state in t_resp.my_playlist_progress
+                )
             else:
-                t_resp.my_status = None
-                t_resp.points_earned = 0
+                comp = comp_map.get(t.id)
+                if comp:
+                    t_resp.my_completion_id = comp.id
+                    t_resp.my_status = comp.status
+                    t_resp.points_earned = comp.points_awarded if comp.status == CompletionStatus.COMPLETED else 0
+                else:
+                    t_resp.my_status = None
+                    t_resp.points_earned = 0
             result.append(t_resp)
         return result
 
@@ -214,6 +266,37 @@ async def get_task_detail(
                 if completion.status == CompletionStatus.COMPLETED
                 else 0
             )
+        if task.resource_type == TaskResourceType.PLAYLIST:
+            progress_rows = await repo.list_student_playlist_video_progress(
+                current_user.id, [task.id]
+            )
+            completions = [
+                item
+                for item in await repo.list_student_completions(current_user.id)
+                if item.task_id == task.id and item.submission_video_id is not None
+            ]
+            playlist_states = {
+                row.video_id: TaskPlaylistVideoState(
+                    video_id=row.video_id,
+                    progress_percent=row.progress_percent,
+                )
+                for row in progress_rows
+            }
+            for item in completions:
+                state = playlist_states.setdefault(
+                    item.submission_video_id,
+                    TaskPlaylistVideoState(video_id=item.submission_video_id),
+                )
+                state.completion_id = item.id
+                state.status = item.status
+                state.points_earned = (
+                    item.points_awarded
+                    if item.status == CompletionStatus.COMPLETED
+                    else 0
+                )
+            t_resp.my_playlist_progress = sorted(
+                playlist_states.values(), key=lambda state: state.video_id
+            )
 
     return t_resp
 
@@ -266,7 +349,9 @@ async def submit_assignment_task(
     db: AsyncSession = Depends(get_db),
 ):
     service = TaskService(db)
-    completion = await service.submit_assignment(task_id, current_user.id, body.note, body.url)
+    completion = await service.submit_assignment(
+        task_id, current_user.id, body.note, body.url, body.video_id
+    )
     return {
         "completion_id": str(completion.id),
         "status": completion.status.value,
@@ -289,6 +374,7 @@ async def update_task_video_progress(
         current_user.id,
         body.progress_percent,
         body.video_duration_seconds,
+        body.video_id,
     )
     return {"progress_percent": progress}
 

@@ -18,7 +18,7 @@ interface TeacherTask {
   description?: string | null;
   due_at?: string | null;
   points: number;
-  resource_type?: "video" | "learning_source" | null;
+  resource_type?: "video" | "playlist" | "learning_source" | null;
   resource_url?: string | null;
   assignment_scope: "all_students" | "selected_students";
   target_student_ids?: string[] | null;
@@ -57,7 +57,7 @@ export function TeacherTaskManager() {
   const [description, setDescription] = useState("");
   const [dueAt, setDueAt] = useState("");
   const [points, setPoints] = useState(0);
-  const [resourceType, setResourceType] = useState<"video" | "learning_source" | "">("");
+  const [resourceType, setResourceType] = useState<"video" | "playlist" | "learning_source" | "">("");
   const [resourceUrl, setResourceUrl] = useState("");
   const [assignmentScope, setAssignmentScope] = useState<"all_students" | "selected_students">("all_students");
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
@@ -288,15 +288,16 @@ export function TeacherTaskManager() {
                 <>
                   <div className="grid gap-4 sm:grid-cols-2">
                     <label className="block text-sm font-semibold text-green-900">Resource format
-                      <select value={resourceType} onChange={(event) => setResourceType(event.target.value as "video" | "learning_source" | "")} className="mt-1 h-11 w-full rounded-lg border border-cream-300 bg-white px-3 text-sm font-normal text-ink">
-                        <option value="">No resource</option><option value="video">YouTube video</option><option value="learning_source">Learning source</option>
+                      <select value={resourceType} onChange={(event) => setResourceType(event.target.value as "video" | "playlist" | "learning_source" | "")} className="mt-1 h-11 w-full rounded-lg border border-cream-300 bg-white px-3 text-sm font-normal text-ink">
+                        <option value="">No resource</option><option value="video">YouTube video</option><option value="playlist">YouTube playlist</option><option value="learning_source">Learning source</option>
                       </select>
                     </label>
                     <label className="block text-sm font-semibold text-green-900">Resource URL
-                      <input type="url" required={Boolean(resourceType)} disabled={!resourceType} value={resourceUrl} onChange={(event) => setResourceUrl(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-cream-300 px-3 text-sm font-normal text-ink disabled:bg-cream-50" placeholder={resourceType === "video" ? "https://youtube.com/watch?v=..." : "https://..."} />
+                      <input type="url" required={Boolean(resourceType)} disabled={!resourceType} value={resourceUrl} onChange={(event) => setResourceUrl(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-cream-300 px-3 text-sm font-normal text-ink disabled:bg-cream-50" placeholder={resourceType === "video" ? "https://youtube.com/watch?v=..." : resourceType === "playlist" ? "https://youtube.com/playlist?list=..." : "https://..."} />
                     </label>
                   </div>
                   {resourceType === "video" && <p className="-mt-2 text-xs text-ink-muted">Changing the video resets saved student watch progress.</p>}
+                  {resourceType === "playlist" && <p className="-mt-2 text-xs text-ink-muted">Students submit each video separately after watching at least 80%. Task points are awarded per video.</p>}
                   <fieldset className="space-y-2 rounded-xl border border-cream-200 p-3">
                     <legend className="px-1 text-sm font-semibold text-green-900">Assign to</legend>
                     <label className="flex min-h-9 items-center gap-2 text-sm text-ink"><input type="radio" checked={assignmentScope === "all_students"} onChange={() => setAssignmentScope("all_students")} />All students in this course</label>

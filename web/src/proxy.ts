@@ -64,7 +64,9 @@ function decide(req: NextRequest, authenticated: boolean) {
   const scope = SCOPED.find(
     (r) => path === `/${r}` || path.startsWith(`/${r}/`),
   );
-  const isShared = SHARED.some((p) => path.startsWith(p));
+  const isShared = SHARED.some(
+    (p) => path === p || path.startsWith(`${p}/`),
+  );
 
   // Not a protected path — let it through
   if (!scope && !isShared) return null;

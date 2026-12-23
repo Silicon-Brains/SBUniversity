@@ -152,6 +152,12 @@ async def test_exam_lifecycle_grading_and_task_points(client: AsyncClient, db_se
     pts_res = resp.json()
     assert pts_res["total_points"] == 50
     assert pts_res["tasks_completed"] == 1
+    change_awarded_task_points = await client.post(
+        f"/exams/{exam_id}/publish",
+        json={"task_points": 30},
+        headers={"Authorization": teacher_auth},
+    )
+    assert change_awarded_task_points.status_code == 400
     delete_resp = await client.delete(
         f"/exams/{exam_id}",
         headers={"Authorization": teacher_auth},

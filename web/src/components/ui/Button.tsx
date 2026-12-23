@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import Link from "next/link";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, HTMLAttributeAnchorTarget, ReactNode } from "react";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 const styles: Record<Variant, string> = {
@@ -16,10 +16,10 @@ const sizes = {
 };
 
 interface Props extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: Variant; size?: keyof typeof sizes; href?: string; children: ReactNode;
+  variant?: Variant; size?: keyof typeof sizes; href?: string; target?: HTMLAttributeAnchorTarget; rel?: string; children: ReactNode;
 }
 
-export function Button({ variant = "secondary", size = "md", href, className, children, ...rest }: Props) {
+export function Button({ variant = "secondary", size = "md", href, target, rel, className, children, ...rest }: Props) {
   const cls = clsx("motion-control inline-flex items-center justify-center gap-2 rounded-lg font-semibold transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none", styles[variant], sizes[size], className);
-  return href ? <Link href={href} className={cls}>{children}</Link> : <button className={cls} {...rest}>{children}</button>;
+  return href ? <Link href={href} target={target} rel={rel} className={cls}>{children}</Link> : <button className={cls} {...rest}>{children}</button>;
 }

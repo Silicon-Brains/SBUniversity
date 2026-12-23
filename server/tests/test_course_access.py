@@ -146,6 +146,7 @@ async def test_key_request_approval_and_single_use_lifetime_unlock(
     )
     assert request.status_code == 201
     request_id = request.json()["id"]
+    assert request.json()["access_key"] is None
     duplicate = await client.post(
         f"/student/courses/{course.id}/key-requests",
         headers=auth("student", "u_student1"),
@@ -168,7 +169,12 @@ async def test_key_request_approval_and_single_use_lifetime_unlock(
         "/student/course-key-requests",
         headers=auth("student", "u_student1"),
     )
-    assert "access_key" not in student_requests.json()[0]
+    assert student_requests.json()[0]["access_key"] == key
+    other_student_requests = await client.get(
+        "/student/course-key-requests",
+        headers=auth("student", "u_student2"),
+    )
+    assert other_student_requests.json() == []
 
     wrong_student = await client.post(
         "/student/course-key-activations",
@@ -184,6 +190,13 @@ async def test_key_request_approval_and_single_use_lifetime_unlock(
     )
     assert activated.status_code == 201
     assert activated.json()["course_id"] == str(course.id)
+    student_requests_after_activation = await client.get(
+        "/student/course-key-requests",
+        headers=auth("student", "u_student1"),
+    )
+    activated_request = student_requests_after_activation.json()[0]
+    assert activated_request["status"] == "activated"
+    assert activated_request["access_key"] is None
 
     reused = await client.post(
         "/student/course-key-activations",

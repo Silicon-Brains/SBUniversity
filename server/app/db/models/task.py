@@ -8,12 +8,13 @@ from sqlalchemy import (
     Enum,
     ForeignKey,
     Float,
+    Index,
     Integer,
     String,
     Text,
-    UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -36,6 +37,7 @@ class TaskStatus(str, enum.Enum):
 
 class TaskResourceType(str, enum.Enum):
     VIDEO = "video"
+    PLAYLIST = "playlist"
     LEARNING_SOURCE = "learning_source"
 
 
@@ -126,7 +128,21 @@ class TaskRecipient(Base):
 class TaskCompletion(Base, UUIDPrimaryKeyMixin):
     __tablename__ = "task_completions"
     __table_args__ = (
-        UniqueConstraint("task_id", "student_id", name="uq_task_student_completion"),
+        Index(
+            "uq_task_student_video_completion",
+            "task_id",
+            "student_id",
+            "submission_video_id",
+            unique=True,
+        ),
+        Index(
+            "uq_task_student_nonvideo_completion",
+            "task_id",
+            "student_id",
+            unique=True,
+            postgresql_where=text("submission_video_id IS NULL"),
+            sqlite_where=text("submission_video_id IS NULL"),
+        ),
         CheckConstraint("points_awarded >= 0", name="ck_completion_points_positive"),
         CheckConstraint(
             "(status = 'completed' AND completed_at IS NOT NULL) OR (status != 'completed')",
@@ -136,6 +152,7 @@ class TaskCompletion(Base, UUIDPrimaryKeyMixin):
 
     task_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("tasks.id", ondelete="RESTRICT"), nullable=False, index=True)
     student_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    submission_video_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     status: Mapped[CompletionStatus] = mapped_column(
         Enum(CompletionStatus, name="completion_status", values_callable=lambda obj: [e.value for e in obj]),
         nullable=False,
@@ -173,6 +190,31 @@ class TaskVideoProgress(Base):
     student_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
     )
+    progress_percent: Mapped[float] = mapped_column(Float, default=0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    task: Mapped["Task"] = relationship("Task")
+    student: Mapped["User"] = relationship("User")
+
+
+class TaskPlaylistVideoProgress(Base):
+    __tablename__ = "task_playlist_video_progress"
+    __table_args__ = (
+        CheckConstraint(
+            "progress_percent >= 0 AND progress_percent <= 100",
+            name="ck_task_playlist_video_progress_percent",
+        ),
+    )
+
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True
+    )
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    video_id: Mapped[str] = mapped_column(String(100), primary_key=True)
     progress_percent: Mapped[float] = mapped_column(Float, default=0, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False

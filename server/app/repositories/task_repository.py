@@ -11,6 +11,7 @@ from app.db.models.task import (
     Task,
     TaskAssignmentScope,
     TaskCompletion,
+    TaskPlaylistVideoProgress,
     TaskRecipient,
     TaskStatus,
     TaskType,
@@ -136,10 +137,16 @@ class TaskRepository:
         return task
 
     # Task completions
-    async def get_completion(self, task_id: uuid.UUID, student_id: uuid.UUID) -> Optional[TaskCompletion]:
+    async def get_completion(
+        self,
+        task_id: uuid.UUID,
+        student_id: uuid.UUID,
+        video_id: Optional[str] = None,
+    ) -> Optional[TaskCompletion]:
         stmt = select(TaskCompletion).options(selectinload(TaskCompletion.task)).where(
             TaskCompletion.task_id == task_id,
             TaskCompletion.student_id == student_id,
+            TaskCompletion.submission_video_id == video_id,
         )
         res = await self.db.execute(stmt)
         return res.scalar_one_or_none()
@@ -230,6 +237,18 @@ class TaskRepository:
         stmt = select(TaskVideoProgress).where(
             TaskVideoProgress.student_id == student_id,
             TaskVideoProgress.task_id.in_(task_ids),
+        )
+        res = await self.db.execute(stmt)
+        return list(res.scalars().all())
+
+    async def list_student_playlist_video_progress(
+        self, student_id: uuid.UUID, task_ids: List[uuid.UUID]
+    ) -> List[TaskPlaylistVideoProgress]:
+        if not task_ids:
+            return []
+        stmt = select(TaskPlaylistVideoProgress).where(
+            TaskPlaylistVideoProgress.student_id == student_id,
+            TaskPlaylistVideoProgress.task_id.in_(task_ids),
         )
         res = await self.db.execute(stmt)
         return list(res.scalars().all())

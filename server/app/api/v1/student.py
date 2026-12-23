@@ -276,6 +276,11 @@ async def list_my_course_key_requests(
             course_id=request.course_id,
             course_title=course.title,
             status=request.status.value,
+            access_key=(
+                request.access_key
+                if request.status.value == "approved"
+                else None
+            ),
             requested_at=request.requested_at,
             reviewed_at=request.reviewed_at,
             activated_at=request.activated_at,

@@ -117,7 +117,7 @@ erDiagram
 **Database choice:** PostgreSQL (Supabase) — relational integrity fits users/courses/exams/results; strong constraints, transactions for grading; managed backups.
 
 **Caching:** Redis — leaderboard ZSETs, public stats (5 min), admin overview analytics (45 s), Clerk JWKS (1 h), and rate-limit counters. Notice writes invalidate legacy cache keys; current notice-list caching is not confirmed in code.
-**Indexing:** FK indexes, `(exam_id, score DESC, time_taken_sec)`, partial index on in-progress attempts, `(student_id, status)` and `UNIQUE (task_id, student_id)` on task_completions, `(status, published_at DESC)` for notices.
+**Indexing:** FK indexes, `(exam_id, score DESC, time_taken_sec)`, partial index on in-progress attempts, `(student_id, status)` and unique task completion indexes on `(task_id, student_id, submission_video_id)` plus a partial `(task_id, student_id)` index for regular tasks, `(status, published_at DESC)` for notices.
 **Retention:** the Community Chat sweeper deletes conversation/message database rows and key envelopes after 48 hours without a new message. Browser device and conversation keys have no application TTL. Uploaded encrypted audio objects are stored separately and are not deleted by the conversation cleanup. Do not treat other feature records or provider backups as having a common TTL; confirm their retention separately.
 
 ## 7. API Design
@@ -287,7 +287,7 @@ Load balancing: platform LB over API replicas. Queues: not needed in MVP (FastAP
 | Client disconnects mid-exam | Answers autosaved; timer is server-side; resume via active attempt |
 | Timer expires with no submit | Lazy check on any request + periodic sweeper auto-submits (`auto_submitted`) |
 | Duplicate submit | Idempotent: second call returns existing result |
-| Points double-award | `UNIQUE (task_id, student_id)` + insert in the same TX; retries and extra attempts are no-ops |
+| Points double-award | Unique regular-task completion `(task_id, student_id)` and playlist completion `(task_id, student_id, submission_video_id)` constraints; completion creation is idempotent |
 | Redis and DB out of sync | Scores are recomputed from DB and set absolutely on score-changing events; rebuild overall scores at startup; SQL fallback when Redis is empty/unavailable |
 | Redis down | Leaderboard reads fall back to SQL when Redis is empty/unavailable; rate-limited production requests return service unavailable rather than bypassing limits |
 | Gemini down | Friendly error; app otherwise unaffected |

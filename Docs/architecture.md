@@ -293,7 +293,7 @@ Student ► POST /attempts/{id}/submit
             ▼                                                          │
       task_service.complete_exam_task()                                │
             INSERT task_completions (status=completed,                 │
-            points_awarded = task.points)  UNIQUE(task_id, student_id) ┘ → no double award
+            points_awarded = task.points)  UNIQUE(task_id, student_id, submission_video_id) ┘ → no duplicate completion
             │ after commit
             ▼
       ranking_service.refresh_student(student_id)
@@ -351,6 +351,6 @@ Clerk, Supabase (Postgres + Storage), Redis provider, Google Gemini.
 | 8 | Clerk metadata synced to a database role | Frontend checks session authentication; the database role is authoritative in the app/API |
 | 9 | Gemini model name via env var | Models change; avoid hardcoding |
 | 10 | Alembic migrations | Versioned schema |
-| 11 | Points awarded in the **same DB transaction** as completion, unique per (task, student) | Atomic and idempotent — no double points |
+| 11 | Points awarded in the **same DB transaction** as completion; a task/student can have one regular completion or one completion per playlist video | Atomic and idempotent — no duplicate completion |
 | 12 | Leaderboard score recomputed from DB and set absolutely (no incrementing) | Self-healing, safe with retries and revokes |
 | 13 | Exam tasks auto-created on exam publish; assignment tasks need teacher approval | Keeps awarding automated without enabling self-claimed points |

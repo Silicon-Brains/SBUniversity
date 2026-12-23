@@ -156,7 +156,7 @@ Ranking is based on **Task Points** (see `PRD.md` §7.9, §7.13 and `database.md
 
 **DO**
 - Award points **only** inside `task_service`, in the **same DB transaction** as the completion (exam submit/pass, or teacher approval).
-- Rely on `UNIQUE (task_id, student_id)` and `ON CONFLICT DO NOTHING` so points are awarded once, even on retries or multiple exam attempts.
+- Rely on the completion uniqueness constraints: regular tasks have one row per `(task_id, student_id)`, while playlist tasks have one row per `(task_id, student_id, submission_video_id)`. Keep completion creation idempotent on retries and multiple exam attempts.
 - Snapshot `points_awarded` from `tasks.points` at completion time; lock `tasks.points` once any completion exists.
 - After commit, call `ranking_service.refresh_student()` — recompute total + last completion time from the DB and set the Redis score **absolutely** (`ZADD`), then publish `lb:updates`.
 - Auto-create an exam task when an exam is published with `task_points > 0`; archive it when the exam is closed.

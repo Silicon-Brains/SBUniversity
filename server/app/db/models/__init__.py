@@ -30,6 +30,7 @@ from app.db.models.task import (
     TaskRecipient,
     TaskCompletion,
     TaskVideoProgress,
+    TaskPlaylistVideoProgress,
     CompletionStatus,
 )
 from app.db.models.notice import Notice, NoticeAudience, NoticePriority, NoticeStatus
@@ -87,6 +88,7 @@ __all__ = [
     "TaskRecipient",
     "TaskCompletion",
     "TaskVideoProgress",
+    "TaskPlaylistVideoProgress",
     "CompletionStatus",
     "Notice",
     "NoticeAudience",
