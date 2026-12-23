@@ -35,7 +35,7 @@ export function TeacherTaskCreator() {
   const [description, setDescription] = useState("");
   const [points, setPoints] = useState(10);
   const [dueAt, setDueAt] = useState("");
-  const [resourceType, setResourceType] = useState<"video" | "learning_source">("video");
+  const [resourceType, setResourceType] = useState<"video" | "playlist" | "learning_source">("video");
   const [resourceUrl, setResourceUrl] = useState("");
   const [loadingCourses, setLoadingCourses] = useState(true);
   const [loadingStudents, setLoadingStudents] = useState(false);
@@ -237,11 +237,12 @@ export function TeacherTaskCreator() {
                     <select
                       value={resourceType}
                       onChange={(event) =>
-                        setResourceType(event.target.value as "video" | "learning_source")
+                        setResourceType(event.target.value as "video" | "playlist" | "learning_source")
                       }
                       className="mt-1 h-11 min-w-0 max-w-full w-full rounded-lg border border-cream-300 bg-white px-3 text-sm font-normal text-ink"
                     >
                       <option value="video">Video</option>
+                      <option value="playlist">YouTube playlist</option>
                       <option value="learning_source">Learning source</option>
                     </select>
                   </label>
@@ -253,13 +254,23 @@ export function TeacherTaskCreator() {
                       value={resourceUrl}
                       onChange={(event) => setResourceUrl(event.target.value)}
                       className="mt-1 h-11 min-w-0 max-w-full w-full rounded-lg border border-cream-300 px-3 text-sm font-normal text-ink"
-                      placeholder={resourceType === "video" ? "https://www.youtube.com/watch?v=..." : "https://..."}
+                      placeholder={
+                        resourceType === "video"
+                          ? "https://www.youtube.com/watch?v=..."
+                          : resourceType === "playlist"
+                            ? "https://www.youtube.com/playlist?list=..."
+                            : "https://..."
+                      }
                     />
-                    {resourceType === "video" && (
+                    {resourceType === "video" ? (
                       <span className="mt-1 block text-xs font-normal text-ink-muted">
                         YouTube videos are tracked; students must watch at least 80% before submitting.
                       </span>
-                    )}
+                    ) : resourceType === "playlist" ? (
+                      <span className="mt-1 block text-xs font-normal text-ink-muted">
+                        Students submit each video separately after watching at least 80%. Task points are awarded per video.
+                      </span>
+                    ) : null}
                   </label>
                 </div>
 

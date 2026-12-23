@@ -90,6 +90,9 @@ const ROLE_TOKENS = {
   admin: "admin",
 } as const;
 
+const MISSING_CHAT_KEY_ERROR =
+  "This device needs a key from a device that already has access to this conversation.";
+
 function displayTime(value?: string | null): string {
   if (!value) return "";
   return new Date(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -137,6 +140,7 @@ export function CommunityChat({ role }: { role: "student" | "teacher" | "admin" 
   const [error, setError] = useState<string | null>(null);
   const [encryptionReadyFor, setEncryptionReadyFor] = useState<string | null>(null);
   const [encryptionError, setEncryptionError] = useState<string | null>(null);
+  const [keySyncAttempt, setKeySyncAttempt] = useState(0);
   const [chatUserId, setChatUserId] = useState<string | null>(userId ?? null);
   const [activeChatKeys, setActiveChatKeys] = useState<Record<string, ConversationChatKey>>({});
   const messageEndRef = useRef<HTMLDivElement>(null);
@@ -336,9 +340,7 @@ export function CommunityChat({ role }: { role: "student" | "teacher" | "admin" 
           localKeys = [await createConversationKey(identityId, conversationId)];
         }
         if (localKeys.length === 0) {
-          throw new Error(
-            "This device needs a key from a device that already has access to this conversation.",
-          );
+          throw new Error(MISSING_CHAT_KEY_ERROR);
         }
 
         const availableKeyIds = new Set(envelopes.map((envelope) => `${envelope.key_id}:${envelope.device_id}`));
@@ -398,7 +400,7 @@ export function CommunityChat({ role }: { role: "student" | "teacher" | "admin" 
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
-  }, [loadMessages, resolveToken, selectedId, userId]);
+  }, [keySyncAttempt, loadMessages, resolveToken, selectedId, userId]);
 
   useEffect(() => {
     void loadConversations();
@@ -1103,9 +1105,24 @@ export function CommunityChat({ role }: { role: "student" | "teacher" | "admin" 
                   </p>
                 )}
                 {encryptionError && (
-                  <p role="alert" className="mb-2 text-xs text-danger">
-                    {encryptionError}
-                  </p>
+                  <div role="alert" className="mb-2 rounded-lg bg-danger-bg p-2 text-xs text-danger">
+                    <p>{encryptionError}</p>
+                    {encryptionError === MISSING_CHAT_KEY_ERROR && (
+                      <>
+                        <p className="mt-1">
+                          Open this chat on a device that can still decrypt it; that device will securely
+                          share the key. If no device has the key, existing messages cannot be recovered.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setKeySyncAttempt((attempt) => attempt + 1)}
+                          className="mt-2 rounded-md border border-danger/40 px-2.5 py-1 font-semibold hover:bg-danger-bg"
+                        >
+                          Retry key sync
+                        </button>
+                      </>
+                    )}
+                  </div>
                 )}
                 <p className="mb-2 text-[10px] text-ink-muted">
                   End-to-end encrypted

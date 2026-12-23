@@ -137,7 +137,7 @@ alembic upgrade head
 ```
 Run the command from the `server/` directory with the intended database
 configured in `DATABASE_URL`. The current Alembic head in this checkout is
-`021_community_chat_48_hour_retention`; this applies all revisions after the database's
+`022_youtube_playlist_tasks`; this applies all revisions after the database's
 recorded revision.
 
 #### Existing database created from the SQL bootstrap

@@ -88,6 +88,12 @@ async def test_students_can_use_room_and_private_direct_chat(
     )
     assert visible_to_recipient.status_code == 200
     assert visible_to_recipient.json()[0]["content"] == ENCRYPTED_CONTENT
+    sender_inbox = await client.get("/community-chat/conversations", headers=student_one)
+    recipient_inbox = await client.get("/community-chat/conversations", headers=student_two)
+    direct_for_sender = next(item for item in sender_inbox.json() if item["id"] == direct_id)
+    direct_for_recipient = next(item for item in recipient_inbox.json() if item["id"] == direct_id)
+    assert direct_for_sender["last_message_is_mine"] is True
+    assert direct_for_recipient["last_message_is_mine"] is False
 
     forbidden = await client.get(
         f"/community-chat/conversations/{direct_id}/messages",

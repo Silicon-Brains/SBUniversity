@@ -46,6 +46,14 @@ class TaskUpdate(BaseModel):
     target_student_ids: Optional[List[uuid.UUID]] = None
 
 
+class TaskPlaylistVideoState(BaseModel):
+    video_id: str
+    progress_percent: float = 0
+    completion_id: Optional[uuid.UUID] = None
+    status: Optional[CompletionStatus] = None
+    points_earned: int = 0
+
+
 class TaskResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
@@ -70,11 +78,13 @@ class TaskResponse(BaseModel):
     my_status: Optional[CompletionStatus] = None
     points_earned: Optional[int] = None
     my_video_progress: Optional[float] = None
+    my_playlist_progress: List[TaskPlaylistVideoState] = Field(default_factory=list)
 
 
 class TaskVideoProgressRequest(BaseModel):
     progress_percent: float = Field(ge=0, le=100)
     video_duration_seconds: float = Field(gt=0, le=43200)
+    video_id: Optional[str] = Field(default=None, min_length=11, max_length=100)
 
 
 class TaskVideoProgressResponse(BaseModel):
@@ -84,12 +94,14 @@ class TaskVideoProgressResponse(BaseModel):
 class TaskCompleteRequest(BaseModel):
     note: Optional[str] = None
     url: Optional[str] = None
+    video_id: Optional[str] = Field(default=None, min_length=11, max_length=100)
 
 
 class TaskCompletionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
     task_id: uuid.UUID
+    submission_video_id: Optional[str] = None
     task_title: Optional[str] = None
     course_id: Optional[uuid.UUID] = None
     course_title: Optional[str] = None

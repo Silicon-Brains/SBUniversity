@@ -18,6 +18,7 @@ from app.db.models.task import (
     TaskType,
     TaskVerification,
     TaskResourceType,
+    TaskPlaylistVideoProgress,
     TaskVideoProgress,
 )
 from app.db.models.user import User, UserRole, UserStatus
@@ -28,6 +29,30 @@ from app.repositories.task_repository import TaskRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.task import StudentPointsResponse, TaskCreate, TaskPointsHistoryItem, TaskUpdate
 from app.services.ranking_service import RankingService
+
+
+def _youtube_video_id(url: str) -> Optional[str]:
+    parsed_url = urlparse(url)
+    host = (parsed_url.hostname or "").lower()
+    path_parts = [part for part in parsed_url.path.split("/") if part]
+    video_id = None
+    if host == "youtu.be" and path_parts:
+        video_id = path_parts[0]
+    elif host in {"youtube.com", "www.youtube.com", "m.youtube.com"}:
+        if parsed_url.path == "/watch":
+            video_id = parse_qs(parsed_url.query).get("v", [None])[0]
+        elif len(path_parts) > 1 and path_parts[0] in {"embed", "shorts", "live"}:
+            video_id = path_parts[1]
+    return video_id if video_id and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) else None
+
+
+def _youtube_playlist_id(url: str) -> Optional[str]:
+    parsed_url = urlparse(url)
+    host = (parsed_url.hostname or "").lower()
+    if host not in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
+        return None
+    playlist_id = parse_qs(parsed_url.query).get("list", [None])[0]
+    return playlist_id if playlist_id and re.fullmatch(r"[A-Za-z0-9_-]{10,100}", playlist_id) else None
 
 
 class TaskService:
@@ -41,21 +66,16 @@ class TaskService:
 
     async def create_assignment_task(self, data: TaskCreate, creator: User) -> Task:
         if data.resource_type == TaskResourceType.VIDEO and data.resource_url:
-            parsed_url = urlparse(str(data.resource_url))
-            host = (parsed_url.hostname or "").lower()
-            path_parts = [part for part in parsed_url.path.split("/") if part]
-            video_id = None
-            if host == "youtu.be" and path_parts:
-                video_id = path_parts[0]
-            elif host in {"youtube.com", "www.youtube.com", "m.youtube.com"}:
-                if parsed_url.path == "/watch":
-                    video_id = parse_qs(parsed_url.query).get("v", [None])[0]
-                elif len(path_parts) > 1 and path_parts[0] in {"embed", "shorts", "live"}:
-                    video_id = path_parts[1]
-            if not video_id or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            if not _youtube_video_id(str(data.resource_url)):
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="Video tasks require a valid YouTube video URL",
+                )
+        if data.resource_type == TaskResourceType.PLAYLIST and data.resource_url:
+            if not _youtube_playlist_id(str(data.resource_url)):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Playlist tasks require a valid YouTube playlist URL",
                 )
 
         course = await self.course_repo.get_by_id(data.course_id)
@@ -138,6 +158,17 @@ class TaskService:
         if user.role == UserRole.TEACHER and task.created_by != user.id and course and not await self.course_repo.is_teacher_assigned(course.id, user.id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot edit tasks from another teacher's course")
 
+        if (
+            "points" in fields
+            and data.points is not None
+            and data.points != task.points
+            and await self.task_repo.count_task_completions(task.id) > 0
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Task points cannot be changed after a completion has been submitted",
+            )
+
         if task.type == TaskType.EXAM and fields.intersection({"course_id", "resource_type", "resource_url", "assignment_scope", "target_student_ids"}):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -181,25 +212,25 @@ class TaskService:
                     detail="Resource type and resource URL must be provided together, or both cleared.",
                 )
             if resource_type == TaskResourceType.VIDEO and resource_url:
-                parsed_url = urlparse(resource_url)
-                host = (parsed_url.hostname or "").lower()
-                path_parts = [part for part in parsed_url.path.split("/") if part]
-                video_id = None
-                if host == "youtu.be" and path_parts:
-                    video_id = path_parts[0]
-                elif host in {"youtube.com", "www.youtube.com", "m.youtube.com"}:
-                    if parsed_url.path == "/watch":
-                        video_id = parse_qs(parsed_url.query).get("v", [None])[0]
-                    elif len(path_parts) > 1 and path_parts[0] in {"embed", "shorts", "live"}:
-                        video_id = path_parts[1]
-                if not video_id or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+                if not _youtube_video_id(resource_url):
                     raise HTTPException(
                         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                         detail="Video tasks require a valid YouTube video URL",
                     )
+            if resource_type == TaskResourceType.PLAYLIST and resource_url:
+                if not _youtube_playlist_id(resource_url):
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="Playlist tasks require a valid YouTube playlist URL",
+                    )
             if resource_url != task.resource_url:
                 await self.db.execute(
                     delete(TaskVideoProgress).where(TaskVideoProgress.task_id == task.id)
+                )
+                await self.db.execute(
+                    delete(TaskPlaylistVideoProgress).where(
+                        TaskPlaylistVideoProgress.task_id == task.id
+                    )
                 )
             task.resource_type = resource_type
             task.resource_url = resource_url
@@ -267,7 +298,14 @@ class TaskService:
         task.status = TaskStatus.ARCHIVED
         return await self.task_repo.update(task)
 
-    async def submit_assignment(self, task_id: uuid.UUID, student_id: uuid.UUID, note: Optional[str], url: Optional[str]) -> TaskCompletion:
+    async def submit_assignment(
+        self,
+        task_id: uuid.UUID,
+        student_id: uuid.UUID,
+        note: Optional[str],
+        url: Optional[str],
+        video_id: Optional[str] = None,
+    ) -> TaskCompletion:
         task = await self.task_repo.get_by_id(task_id)
         if not task:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
@@ -279,6 +317,8 @@ class TaskService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 
         if task.resource_type == TaskResourceType.VIDEO:
+            if video_id is not None:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A video ID is not expected for this task")
             progress_stmt = select(TaskVideoProgress.progress_percent).where(
                 TaskVideoProgress.task_id == task_id,
                 TaskVideoProgress.student_id == student_id,
@@ -289,8 +329,27 @@ class TaskService:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Watch at least 80% of the video before submitting this task",
                 )
+        elif task.resource_type == TaskResourceType.PLAYLIST:
+            if not video_id or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="A valid playlist video ID is required",
+                )
+            progress_stmt = select(TaskPlaylistVideoProgress.progress_percent).where(
+                TaskPlaylistVideoProgress.task_id == task_id,
+                TaskPlaylistVideoProgress.student_id == student_id,
+                TaskPlaylistVideoProgress.video_id == video_id,
+            )
+            progress = (await self.db.execute(progress_stmt)).scalar_one_or_none()
+            if progress is None or progress < 80:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Watch at least 80% of this playlist video before submitting",
+                )
+        elif video_id is not None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This task does not have playlist videos")
 
-        completion = await self.task_repo.get_completion(task_id, student_id)
+        completion = await self.task_repo.get_completion(task_id, student_id, video_id)
         now = datetime.now(timezone.utc)
         is_auto_graded = task.verification == TaskVerification.AUTO
         if completion:
@@ -298,6 +357,7 @@ class TaskService:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Task is already completed")
             completion.submission_note = note
             completion.submission_url = url
+            completion.submission_video_id = video_id
             completion.status = (
                 CompletionStatus.COMPLETED if is_auto_graded else CompletionStatus.PENDING_REVIEW
             )
@@ -308,6 +368,7 @@ class TaskService:
             completion = TaskCompletion(
                 task_id=task_id,
                 student_id=student_id,
+                submission_video_id=video_id,
                 status=CompletionStatus.COMPLETED if is_auto_graded else CompletionStatus.PENDING_REVIEW,
                 submission_note=note,
                 submission_url=url,
@@ -329,14 +390,31 @@ class TaskService:
         student_id: uuid.UUID,
         progress_percent: float,
         video_duration_seconds: float,
+        video_id: Optional[str] = None,
     ) -> float:
         task = await self.task_repo.get_by_id(task_id)
-        if not task or task.resource_type != TaskResourceType.VIDEO:
+        if not task or task.resource_type not in {
+            TaskResourceType.VIDEO,
+            TaskResourceType.PLAYLIST,
+        }:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video task not found")
+        if task.resource_type == TaskResourceType.PLAYLIST:
+            if not video_id or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="A valid playlist video ID is required",
+                )
+            progress_model = TaskPlaylistVideoProgress
+            video_filter = TaskPlaylistVideoProgress.video_id == video_id
+        else:
+            if video_id is not None:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A video ID is not expected for this task")
+            progress_model = TaskVideoProgress
+            video_filter = None
         if task.status != TaskStatus.ACTIVE or not await self.student_can_access_task(task, student_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video task not found")
 
-        completion = await self.task_repo.get_completion(task_id, student_id)
+        completion = await self.task_repo.get_completion(task_id, student_id, video_id)
         if completion and completion.status in {
             CompletionStatus.PENDING_REVIEW,
             CompletionStatus.COMPLETED,
@@ -346,10 +424,12 @@ class TaskService:
                 detail="Video progress cannot be changed after submission",
             )
 
-        progress_stmt = select(TaskVideoProgress).where(
-            TaskVideoProgress.task_id == task_id,
-            TaskVideoProgress.student_id == student_id,
+        progress_stmt = select(progress_model).where(
+            progress_model.task_id == task_id,
+            progress_model.student_id == student_id,
         )
+        if video_filter is not None:
+            progress_stmt = progress_stmt.where(video_filter)
         progress = (await self.db.execute(progress_stmt)).scalar_one_or_none()
         now = datetime.now(timezone.utc)
         if progress:
@@ -364,9 +444,10 @@ class TaskService:
             )
             progress.updated_at = now
         else:
-            progress = TaskVideoProgress(
+            progress = progress_model(
                 task_id=task_id,
                 student_id=student_id,
+                **({"video_id": video_id} if video_id is not None else {}),
                 progress_percent=0,
                 updated_at=now,
             )

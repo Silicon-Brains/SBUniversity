@@ -85,11 +85,20 @@ export default function StudentCoursesPage() {
     setError("");
     try {
       const token = await resolveToken();
-      await api("/student/course-key-activations", token, {
-        method: "POST",
-        body: JSON.stringify({ key: key.trim().toUpperCase() }),
-      });
+      const activation = await api<{ course_id: string }>(
+        "/student/course-key-activations",
+        token,
+        {
+          method: "POST",
+          body: JSON.stringify({ key: key.trim().toUpperCase() }),
+        },
+      );
       setKey("");
+      window.dispatchEvent(
+        new CustomEvent("sbu:course-key-activated", {
+          detail: { courseId: activation.course_id },
+        }),
+      );
       await load();
     } catch (activationError) {
       setError(activationError instanceof Error ? activationError.message : "Could not activate this key.");
@@ -170,7 +179,7 @@ export default function StudentCoursesPage() {
                 ) : course.key_request_status === "pending" ? (
                   <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Your key request is awaiting admin approval.</p>
                 ) : course.key_request_status === "approved" ? (
-                  <p className="rounded-lg bg-green-50 p-3 text-sm text-green-900">Approved. Enter the key shared by the admin above to unlock this course.</p>
+                  <p className="rounded-lg bg-green-50 p-3 text-sm text-green-900">Approved. Copy your key from Chat notifications, then activate it above to unlock this course.</p>
                 ) : showPayment ? (
                   <div className="space-y-3 rounded-xl border border-cream-300 bg-cream-50 p-4">
                     <p className="text-sm font-semibold">Scan to pay for this course</p>

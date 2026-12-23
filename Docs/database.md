@@ -6,7 +6,7 @@
 - **Supabase PostgreSQL** (database name: `postgres`, schema `public`)
 - Access: **FastAPI only** (SQLAlchemy 2 async + asyncpg) using the Supabase connection string (pooler).
 - Migrations: **Alembic**.
-- The current migration head in this repository is `019_community_chat_e2ee`; see the [backend README](../server/README.md) for upgrade guidance.
+- The current migration head in this repository is `022_youtube_playlist_tasks`; see the [backend README](../server/README.md) for upgrade guidance.
 - Extensions: `pgcrypto` (UUID), `citext` (case-insensitive email).
 - Conventions: UUID PKs (`gen_random_uuid()`), `timestamptz`, `created_at`/`updated_at` on all mutable tables, snake_case.
 
@@ -16,6 +16,7 @@ user_role:        student | teacher | admin
 user_status:      active | suspended | deleted
 user_verification_status: not_verified | verified
 enrollment_status: active | completed | dropped
+course_key_request_status: pending | approved | rejected | activated
 exam_status:      draft | published | closed
 attempt_status:   in_progress | submitted | auto_submitted
 notice_audience:  all | students | teachers | course
@@ -28,7 +29,7 @@ planner_note_shape: rectangle | rounded | circle | cloud | star
 task_type:        exam | assignment
 task_verification: auto | teacher_approval
 task_status:      active | archived
-task_resource_type: video | learning_source
+task_resource_type: video | playlist | learning_source
 task_assignment_scope: all_students | selected_students
 completion_status: pending_review | completed | rejected | revoked
 ```
@@ -40,6 +41,8 @@ users 1──1 teacher_profiles
 departments 1──* student_profiles / teacher_profiles / courses
 users(teacher) *──* courses        (via course_teachers; courses.teacher_id remains the primary teacher)
 users(student) *──* courses   (via enrollments)
+users(student) 1──* course_key_requests *──1 courses
+course_key_requests 1──0..1 course_unlocks
 courses 1──* exams 1──* questions 1──* question_options
 exams 1──* exam_attempts *──1 users(student)
 exam_attempts 1──* attempt_answers *──1 questions
@@ -49,6 +52,7 @@ courses 1──* tasks            (exams 1──0..1 tasks, for exam-type tasks)
 tasks 1──* task_completions *──1 users(student)
 tasks 1──* task_recipients *──1 users(student)   (selected-student assignments)
 tasks 1──* task_video_progress *──1 users(student)
+tasks 1──* task_playlist_video_progress *──1 users(student)
 users 1──* notices (author)
 users 1──* chat_sessions 1──* chat_messages
 users 1──* community_chat_devices
@@ -163,6 +167,32 @@ enrollments
  └── UNIQUE (student_id, course_id)
 ```
 Indexes: `(course_id)`, `(student_id)`.
+
+### course_key_requests
+```
+course_key_requests
+ ├── id           uuid PK
+ ├── student_id   uuid NOT NULL → users.id ON DELETE CASCADE
+ ├── course_id    uuid NOT NULL → courses.id ON DELETE CASCADE
+ ├── status       course_key_request_status NOT NULL default 'pending'
+ ├── access_key   varchar(16) NULL UNIQUE
+ ├── requested_at timestamptz NOT NULL default now()
+ ├── reviewed_at  timestamptz NULL
+ ├── reviewed_by  uuid NULL → users.id ON DELETE SET NULL
+ └── activated_at timestamptz NULL
+```
+Indexes: `(student_id, status)` and a partial unique `(student_id, course_id) WHERE status='pending'`. On approval, a single-use key is issued; only the owning student and administrators can retrieve it while the request is approved. Activation atomically changes the status to `activated`, clears `access_key`, creates the course unlock, and activates the enrollment.
+
+### course_unlocks
+```
+course_unlocks
+ ├── id          uuid PK
+ ├── student_id  uuid NOT NULL → users.id ON DELETE CASCADE
+ ├── course_id   uuid NOT NULL → courses.id ON DELETE CASCADE
+ ├── request_id  uuid NOT NULL → course_key_requests.id ON DELETE CASCADE UNIQUE
+ └── unlocked_at timestamptz NOT NULL default now()
+```
+Unique `(student_id, course_id)` prevents duplicate lifetime unlocks. The student notification panel displays the approved key with a copy action; once activated, the key is no longer returned by the API or shown in the panel.
 
 ### exams
 ```
@@ -283,7 +313,7 @@ tasks
  ├── points        int NOT NULL CHECK (points >= 0)
  ├── verification  task_verification NOT NULL
  ├── due_at        timestamptz NULL                                  -- informational
- ├── resource_type task_resource_type NULL                           -- video or learning source
+ ├── resource_type task_resource_type NULL                           -- video, playlist, or learning source
  ├── resource_url  text NULL
  ├── assignment_scope task_assignment_scope NOT NULL default 'all_students'
  ├── status        task_status NOT NULL default 'active'
@@ -310,6 +340,7 @@ task_completions
  ├── id                uuid PK
  ├── task_id           uuid NOT NULL → tasks.id
  ├── student_id        uuid NOT NULL → users.id
+ ├── submission_video_id varchar(100) NULL                           -- playlist video; null for regular tasks
  ├── status            completion_status NOT NULL
  ├── submission_note   text NULL                  -- assignment tasks
  ├── submission_url    text NULL
@@ -321,10 +352,11 @@ task_completions
  ├── review_note       text NULL
  ├── revoked_by        uuid NULL → users.id
  ├── revoked_at        timestamptz NULL
- └── UNIQUE (task_id, student_id)                 -- guarantees points are awarded once
+ ├── UNIQUE (task_id, student_id, submission_video_id)
+ └── UNIQUE (task_id, student_id) WHERE submission_video_id IS NULL   -- one regular completion
 ```
 Indexes: `(student_id, status)`, `(task_id, status)`, partial `(student_id, completed_at) WHERE status='completed'`.
-Constraint: `status='completed' ⇒ completed_at IS NOT NULL AND points_awarded >= 0`.
+Constraint: `status='completed' ⇒ completed_at IS NOT NULL AND points_awarded >= 0`. Playlist video completions are unique per `(task_id, student_id, submission_video_id)`; a partial unique index allows only one completion without a video ID. Each approved playlist video awards the task's configured points.
 Rows are **never hard-deleted** — revoke instead (keeps the audit trail).
 
 ### task_video_progress
@@ -337,6 +369,18 @@ task_video_progress
  └── PRIMARY KEY (task_id, student_id)
 ```
 Students can update progress only for assigned video tasks. Progress is monotonic and its increase is rate-limited using the reported video duration and elapsed time; submissions are blocked until recorded progress reaches 80%. The student UI measures played segments through YouTube's embedded player; points still require faculty approval.
+
+### task_playlist_video_progress
+```
+task_playlist_video_progress
+ ├── task_id          uuid NOT NULL → tasks.id ON DELETE CASCADE
+ ├── student_id       uuid NOT NULL → users.id ON DELETE CASCADE
+ ├── video_id         varchar(100) NOT NULL
+ ├── progress_percent double precision NOT NULL default 0 CHECK (0..100)
+ ├── updated_at       timestamptz NOT NULL default now()
+ └── PRIMARY KEY (task_id, student_id, video_id)
+```
+Each playlist video tracks independent progress. Submission is accepted only after recorded progress for that video reaches 80%. The reported duration comes from the student-side player, so this is a client-assisted learning gate, not tamper-proof proof of viewing.
 
 ### notices
 ```
@@ -537,7 +581,7 @@ Revision `011_admin_course_management` added the course-management schema. For t
 5. Course completion check (all published exams passed).
 6. Teacher analytics: exams, submissions, avg score, pass rate per teacher.
 7. Notice feed filtered by audience/course/expiry.
-8. Award points (idempotent): `INSERT INTO task_completions ... ON CONFLICT (task_id, student_id) DO NOTHING` inside the grading/approval transaction.
+8. Award points idempotently: regular tasks have one completion per `(task_id, student_id)`; playlist tasks have one completion per `(task_id, student_id, submission_video_id)`.
 9. Student points summary: total, tasks completed, history (`task_completions` joined to `tasks`).
 10. Teacher approval queue: `status='pending_review'` for tasks in own courses.
 

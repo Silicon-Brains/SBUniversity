@@ -12,6 +12,7 @@ from app.db.models import (
     CourseUnlock,
     Enrollment,
     EnrollmentStatus,
+    TaskPlaylistVideoProgress,
     TaskVideoProgress,
     User,
     UserRole,
@@ -340,3 +341,167 @@ async def test_selected_task_allows_any_active_student(
         headers={"Authorization": "Bearer dev-token-teacher-u_teacher"},
     )
     assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+async def test_playlist_task_tracks_and_submits_each_video_independently(
+    client: AsyncClient,
+    db_session: AsyncSession,
+):
+    course = Course(
+        code="PLAY-101",
+        title="Playlist Learning",
+        teacher_id=db_session.test_teacher.id,
+        is_published=True,
+    )
+    db_session.add(course)
+    await db_session.flush()
+    db_session.add(
+        CourseTeacher(
+            course_id=course.id,
+            teacher_id=db_session.test_teacher.id,
+        )
+    )
+    db_session.add(
+        Enrollment(
+            student_id=db_session.test_student1.id,
+            course_id=course.id,
+            status=EnrollmentStatus.ACTIVE,
+        )
+    )
+    key_request = CourseKeyRequest(
+        student_id=db_session.test_student1.id,
+        course_id=course.id,
+        status=CourseKeyRequestStatus.ACTIVATED,
+    )
+    db_session.add(key_request)
+    await db_session.flush()
+    db_session.add(
+        CourseUnlock(
+            student_id=db_session.test_student1.id,
+            course_id=course.id,
+            request_id=key_request.id,
+        )
+    )
+    await db_session.commit()
+
+    teacher_headers = {"Authorization": "Bearer dev-token-teacher-u_teacher"}
+    student_headers = {"Authorization": "Bearer dev-token-student-u_student1"}
+    created = await client.post(
+        "/tasks",
+        json={
+            "course_id": str(course.id),
+            "title": "Watch the playlist",
+            "points": 5,
+            "resource_type": "playlist",
+            "resource_url": "https://www.youtube.com/playlist?list=PL1234567890",
+            "assignment_scope": "all_students",
+        },
+        headers=teacher_headers,
+    )
+    assert created.status_code == 200, created.text
+    task_id = created.json()["id"]
+    assert created.json()["resource_type"] == "playlist"
+
+    before_submission_update = await client.patch(
+        f"/tasks/{task_id}",
+        json={"points": 6},
+        headers=teacher_headers,
+    )
+    assert before_submission_update.status_code == 200
+    assert before_submission_update.json()["points"] == 6
+
+    invalid_playlist = await client.post(
+        "/tasks",
+        json={
+            "course_id": str(course.id),
+            "title": "Invalid playlist",
+            "points": 5,
+            "resource_type": "playlist",
+            "resource_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        },
+        headers=teacher_headers,
+    )
+    assert invalid_playlist.status_code == 422
+
+    first_video_id = "dQw4w9WgXcQ"
+    second_video_id = "9bZkp7q19f0"
+    missing_video_id = await client.post(
+        f"/tasks/{task_id}/video-progress",
+        json={"progress_percent": 80, "video_duration_seconds": 100},
+        headers=student_headers,
+    )
+    assert missing_video_id.status_code == 422
+    blocked_submission = await client.post(
+        f"/tasks/{task_id}/complete",
+        json={"video_id": first_video_id},
+        headers=student_headers,
+    )
+    assert blocked_submission.status_code == 400
+
+    for video_id in (first_video_id, second_video_id):
+        initial = await client.post(
+            f"/tasks/{task_id}/video-progress",
+            json={
+                "video_id": video_id,
+                "progress_percent": 80,
+                "video_duration_seconds": 100,
+            },
+            headers=student_headers,
+        )
+        assert initial.status_code == 200
+        assert initial.json()["progress_percent"] == 0
+
+        progress_record = await db_session.get(
+            TaskPlaylistVideoProgress,
+            (uuid.UUID(task_id), db_session.test_student1.id, video_id),
+        )
+        assert progress_record is not None
+        progress_record.updated_at = datetime.now(timezone.utc) - timedelta(seconds=40)
+        await db_session.commit()
+
+        enough_progress = await client.post(
+            f"/tasks/{task_id}/video-progress",
+            json={
+                "video_id": video_id,
+                "progress_percent": 80,
+                "video_duration_seconds": 100,
+            },
+            headers=student_headers,
+        )
+        assert enough_progress.status_code == 200
+        assert enough_progress.json()["progress_percent"] == 80
+
+        submitted = await client.post(
+            f"/tasks/{task_id}/complete",
+            json={"video_id": video_id, "note": f"Completed {video_id}"},
+            headers=student_headers,
+        )
+        assert submitted.status_code == 200, submitted.text
+        assert submitted.json()["status"] == "pending_review"
+        if video_id == first_video_id:
+            points_update = await client.patch(
+                f"/tasks/{task_id}",
+                json={"points": 7},
+                headers=teacher_headers,
+            )
+            assert points_update.status_code == 400
+
+    task_list = await client.get("/tasks", headers=student_headers)
+    assert task_list.status_code == 200
+    saved_task = next(item for item in task_list.json() if item["id"] == task_id)
+    assert {
+        (state["video_id"], state["progress_percent"], state["status"])
+        for state in saved_task["my_playlist_progress"]
+    } == {
+        (first_video_id, 80, "pending_review"),
+        (second_video_id, 80, "pending_review"),
+    }
+
+    reviews = await client.get("/tasks/reviews", headers=teacher_headers)
+    assert reviews.status_code == 200
+    playlist_reviews = [item for item in reviews.json() if item["task_id"] == task_id]
+    assert {item["submission_video_id"] for item in playlist_reviews} == {
+        first_video_id,
+        second_video_id,
+    }

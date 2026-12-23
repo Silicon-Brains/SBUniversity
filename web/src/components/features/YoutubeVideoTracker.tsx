@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/Button";
 
 interface WatchedRange {
   start: number;
@@ -11,6 +12,9 @@ interface YoutubePlayer {
   getCurrentTime(): number;
   getDuration(): number;
   getPlayerState(): number;
+  getPlaylist(): string[];
+  getVideoData(): { video_id: string; title: string };
+  loadVideoById(videoId: string): void;
   destroy(): void;
 }
 
@@ -19,9 +23,18 @@ interface YoutubeApi {
   Player: new (
     element: HTMLElement,
     options: {
-      videoId: string;
-      playerVars: { origin: string; rel: number };
-      events: { onReady: () => void; onError: () => void };
+      videoId?: string;
+      playerVars: {
+        origin: string;
+        rel: number;
+        listType?: string;
+        list?: string;
+      };
+      events: {
+        onReady: () => void;
+        onError: () => void;
+        onStateChange?: () => void;
+      };
     },
   ) => YoutubePlayer;
 }
@@ -210,6 +223,253 @@ export function YoutubeVideoTracker({
         </>
       )}
       {error && <p className="break-words text-xs text-danger">{error}</p>}
+    </div>
+  );
+}
+
+interface PlaylistVideoState {
+  progress_percent: number;
+  status?: "pending_review" | "completed" | "rejected" | "revoked" | null;
+}
+
+export function YoutubePlaylistTracker({
+  playlistUrl,
+  videoStates,
+  onProgress,
+  onSubmit,
+  onVideoIds,
+  submittingVideoId,
+}: {
+  playlistUrl: string;
+  videoStates: Record<string, PlaylistVideoState>;
+  onProgress: (videoId: string, progress: number, durationSeconds: number) => void;
+  onSubmit: (videoId: string, title: string) => void;
+  onVideoIds: (videoIds: string[]) => void;
+  submittingVideoId?: string | null;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const playerRef = useRef<YoutubePlayer | null>(null);
+  const rangesRef = useRef<Record<string, WatchedRange[]>>({});
+  const previousSampleRef = useRef<{
+    videoId: string;
+    time: number;
+    sampledAt: number;
+  } | null>(null);
+  const lastReportedRef = useRef<Record<string, number>>({});
+  const initialProgressRef = useRef<Record<string, number>>({});
+  const onProgressRef = useRef(onProgress);
+  const onVideoIdsRef = useRef(onVideoIds);
+  const videoStatesRef = useRef(videoStates);
+  onProgressRef.current = onProgress;
+  onVideoIdsRef.current = onVideoIds;
+  videoStatesRef.current = videoStates;
+  const [videoIds, setVideoIds] = useState<string[]>([]);
+  const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
+  const activeVideoIdRef = useRef<string | null>(null);
+  const [titles, setTitles] = useState<Record<string, string>>({});
+  const [localProgress, setLocalProgress] = useState<Record<string, number>>({});
+  const [error, setError] = useState<string | null>(null);
+
+  let playlistId: string | null = null;
+  try {
+    const parsedUrl = new URL(playlistUrl);
+    if (
+      ["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"].includes(
+        parsedUrl.hostname.toLowerCase(),
+      )
+    ) {
+      playlistId = parsedUrl.searchParams.get("list");
+    }
+  } catch {
+    playlistId = null;
+  }
+  if (!playlistId || !/^[A-Za-z0-9_-]{10,100}$/.test(playlistId)) {
+    playlistId = null;
+  }
+
+  useEffect(() => {
+    if (!playlistId || !containerRef.current) return;
+    let player: YoutubePlayer | null = null;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let disposed = false;
+
+    void loadYoutubeApi()
+      .then(() => {
+        if (disposed || !containerRef.current || !window.YT) return;
+        player = new window.YT.Player(containerRef.current, {
+          playerVars: {
+            origin: window.location.origin,
+            rel: 0,
+            listType: "playlist",
+            list: playlistId,
+          },
+          events: {
+            onReady: () => {
+              if (!player) return;
+              const ids = (player.getPlaylist() ?? []).filter((id) => /^[A-Za-z0-9_-]{11}$/.test(id));
+              setVideoIds(ids);
+              onVideoIdsRef.current(ids);
+              if (ids.length === 0) {
+                setError("No videos were found. Check that the playlist is public or unlisted.");
+              } else {
+                setActiveVideoId(ids[0]);
+                activeVideoIdRef.current = ids[0];
+                timer = setInterval(() => {
+                  if (
+                    !player ||
+                    !window.YT ||
+                    player.getPlayerState() !== window.YT.PlayerState.PLAYING
+                  ) {
+                    previousSampleRef.current = null;
+                    return;
+                  }
+
+                  const currentVideoId = player.getVideoData().video_id || activeVideoIdRef.current;
+                  if (!currentVideoId) return;
+                  const time = player.getCurrentTime();
+                  const duration = player.getDuration();
+                  const sampledAt = Date.now();
+                  const previous = previousSampleRef.current;
+                  if (previous?.videoId === currentVideoId) {
+                    const elapsed = (sampledAt - previous.sampledAt) / 1000;
+                    const advanced = time - previous.time;
+                    if (advanced > 0 && advanced <= elapsed * 2.25 + 0.5) {
+                      rangesRef.current[currentVideoId] = mergeRange(
+                        rangesRef.current[currentVideoId] ?? [],
+                        previous.time,
+                        time,
+                      );
+                    }
+                  }
+                  previousSampleRef.current = {
+                    videoId: currentVideoId,
+                    time,
+                    sampledAt,
+                  };
+                  if (duration <= 0) return;
+
+                  const baseline =
+                    initialProgressRef.current[currentVideoId] ??
+                    (initialProgressRef.current[currentVideoId] =
+                      videoStatesRef.current[currentVideoId]?.progress_percent ?? 0);
+                  const observed = Math.min(
+                    100,
+                    (watchedSeconds(rangesRef.current[currentVideoId] ?? []) / duration) * 100,
+                  );
+                  const progress = Math.max(baseline, Math.min(100, baseline + observed));
+                  setLocalProgress((current) => ({ ...current, [currentVideoId]: progress }));
+                  const reportAt = Math.floor(progress / 5) * 5;
+                  const submissionStatus = videoStatesRef.current[currentVideoId]?.status;
+                  if (
+                    submissionStatus !== "pending_review" &&
+                    submissionStatus !== "completed" &&
+                    reportAt > (lastReportedRef.current[currentVideoId] ?? Math.floor(baseline / 5) * 5)
+                  ) {
+                    lastReportedRef.current[currentVideoId] = reportAt;
+                    onProgressRef.current(currentVideoId, reportAt, duration);
+                  }
+                }, 1000);
+              }
+            },
+            onStateChange: () => {
+              if (!player) return;
+              const current = player.getVideoData();
+              if (current.video_id) {
+                activeVideoIdRef.current = current.video_id;
+                setActiveVideoId(current.video_id);
+                if (current.title) {
+                  setTitles((existing) => ({ ...existing, [current.video_id]: current.title }));
+                }
+              }
+            },
+            onError: () =>
+              setError("This YouTube playlist cannot be embedded. Ask your teacher to check its sharing settings."),
+          },
+        });
+        playerRef.current = player;
+      })
+      .catch((loadError: unknown) => {
+        setError(loadError instanceof Error ? loadError.message : "Could not load the YouTube player.");
+      });
+
+    return () => {
+      disposed = true;
+      if (timer) clearInterval(timer);
+      player?.destroy();
+      playerRef.current = null;
+    };
+  }, [playlistId]);
+
+  if (!playlistId) {
+    return <p className="mt-3 text-sm text-danger">This is not a supported YouTube playlist URL.</p>;
+  }
+
+  return (
+    <div className="mt-3 space-y-3">
+      <div className="aspect-video w-full max-w-full overflow-hidden rounded-lg bg-black">
+        <div ref={containerRef} className="h-full w-full" />
+      </div>
+      {videoIds.length > 0 && (
+        <ol className="max-h-80 divide-y divide-cream-200 overflow-y-auto rounded-lg border border-cream-200">
+          {videoIds.map((videoId, index) => {
+            const state = videoStates[videoId];
+            const progress = Math.max(
+              state?.progress_percent ?? 0,
+              localProgress[videoId] ?? 0,
+            );
+            const status = state?.status;
+            return (
+              <li key={videoId} className="flex flex-wrap items-center gap-2 p-2.5">
+                <button
+                  type="button"
+                  aria-current={activeVideoId === videoId ? "true" : undefined}
+                  onClick={() => {
+                    setActiveVideoId(videoId);
+                    activeVideoIdRef.current = videoId;
+                    previousSampleRef.current = null;
+                    setError(null);
+                    playerRef.current?.loadVideoById(videoId);
+                  }}
+                  className="min-h-11 min-w-0 flex-1 truncate text-left text-sm font-semibold text-green-900 hover:text-green-700"
+                >
+                  {index + 1}. {titles[videoId] || `Video ${index + 1}`}
+                  <span className="ml-2 text-xs font-normal text-ink-muted">
+                    {Math.floor(progress)}% watched
+                  </span>
+                </button>
+                {status === "completed" ? (
+                  <span className="text-xs font-semibold text-green-800">Completed</span>
+                ) : status === "pending_review" ? (
+                  <span className="text-xs font-semibold text-ink-muted">Awaiting review</span>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={
+                      progress < 80 ||
+                      submittingVideoId === videoId
+                    }
+                    onClick={() => onSubmit(videoId, titles[videoId] || `Video ${index + 1}`)}
+                  >
+                    {submittingVideoId === videoId
+                      ? "Submitting…"
+                      : status === "rejected"
+                        ? "Resubmit"
+                        : progress < 80
+                          ? "Watch 80%"
+                          : "Submit"}
+                  </Button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {videoIds.length === 0 && !error && (
+        <p className="text-xs text-ink-muted">Loading playlist videos…</p>
+      )}
+      {error && <p role="alert" className="break-words text-xs text-danger">{error}</p>}
     </div>
   );
 }

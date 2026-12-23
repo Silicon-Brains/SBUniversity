@@ -317,10 +317,9 @@ class ExamService:
         if not exam.questions:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot publish exam without questions")
 
-        exam.status = ExamStatus.PUBLISHED
-
         await self._set_exam_task(exam, user, data.task_points)
 
+        exam.status = ExamStatus.PUBLISHED
         await self.db.commit()
         await self.db.refresh(exam)
         return exam
@@ -331,6 +330,14 @@ class ExamService:
 
         existing_task = await self.task_repo.get_by_exam_id(exam.id)
         if existing_task:
+            if (
+                task_points != existing_task.points
+                and await self.task_repo.count_task_completions(existing_task.id) > 0
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Task points cannot be changed after a completion has been submitted",
+                )
             existing_task.points = task_points
             existing_task.status = TaskStatus.ACTIVE
             return

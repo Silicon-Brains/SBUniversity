@@ -40,6 +40,7 @@ import { demoSignOut } from "@/lib/actions";
 import { ToastProvider } from "@/components/ui/Toast";
 import { AarshFloatingWidget } from "@/components/features/AarshFloatingWidget";
 import ActivityTracker from "@/components/features/ActivityTracker";
+import { ChatNotifications } from "@/components/shell/ChatNotifications";
 
 type Role = "student" | "teacher" | "admin";
 
@@ -312,6 +313,8 @@ export function Shell({ role, name, demo, children }: { role: Role; name: string
           </div>
 
           <div className="min-w-0 flex-1" />
+
+          <ChatNotifications role={role} />
 
           <button
             type="button"
